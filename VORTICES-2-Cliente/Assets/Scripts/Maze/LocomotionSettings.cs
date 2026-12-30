@@ -39,7 +39,7 @@ namespace Vortices
             bool joystick      = movMode == 0;
             bool teleportation = movMode == 1;
 
-            var moveProviders = FindObjectsOfType<ActionBasedContinuousMoveProvider>();
+            var moveProviders = FindObjectsOfType<ActionBasedContinuousMoveProvider>(true);
             Debug.Log($"[LocomotionSettings] ContinuousMoveProviders encontrados: {moveProviders.Length}");
             foreach (var p in moveProviders)
             {
@@ -48,7 +48,7 @@ namespace Vortices
                 p.moveSpeed = moveSpeed;
             }
 
-            foreach (var p in FindObjectsOfType<TeleportationProvider>())
+            foreach (var p in FindObjectsOfType<TeleportationProvider>(true))
                 p.enabled = teleportation;
 
             if (teleportationRay != null)
@@ -57,9 +57,13 @@ namespace Vortices
             // Rotación
             int rotMode = PlayerPrefs.GetInt("rotationMode", 0);
             headRotationMode = rotMode == 1;
+            bool snapMode    = rotMode == 2;
 
-            foreach (var p in FindObjectsOfType<ActionBasedContinuousTurnProvider>())
-                p.enabled = !headRotationMode;
+            foreach (var p in FindObjectsOfType<ActionBasedContinuousTurnProvider>(true))
+                p.enabled = rotMode == 0;
+
+            foreach (var p in FindObjectsOfType<ActionBasedSnapTurnProvider>(true))
+                p.enabled = snapMode;
         }
 
         private void Update()

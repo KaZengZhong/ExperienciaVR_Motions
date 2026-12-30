@@ -56,7 +56,8 @@ namespace Vortices
             string dir = Path.Combine(Application.persistentDataPath, "Results", "Maze");
             if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
 
-            string baseFile = Path.Combine(dir, "Maze_Metrics");
+            // Nombre incluye sesión y userId para distinguir archivos por participante
+            string baseFile = Path.Combine(dir, $"Maze_Metrics_{Sanitize(sessionName)}_{userId}");
             filePath = baseFile + ".csv";
             int copy = 0;
             while (File.Exists(filePath))
@@ -65,7 +66,7 @@ namespace Vortices
             using (TextWriter tw = new StreamWriter(filePath, false, System.Text.Encoding.UTF8))
             {
                 tw.WriteLine($"# Laberinto {gridW}x{gridH} — Sesión {sessionName} — Usuario {userId} — {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-                tw.WriteLine("Timestamp;Fecha;TiempoSesion_s;Sesion;UserId;Tipo;CeldaX;CeldaZ;Titular;RespuestaJugador;RespuestaCorrecta;Correcto;UsoInvestigar;TiempoRespuesta_s;TiempoTotal_s");
+                tw.WriteLine("Timestamp;Fecha;TiempoSesion_s;Sesion;UserId;Tipo;CeldaX;CeldaZ;Titular;RespuestaJugador;RespuestaCorrecta;Correcto;UsoInvestigar;Rol;TiempoRespuesta_s;TiempoTotal_s");
             }
 
             trackingActivo  = xrOrigin != null;
@@ -118,7 +119,7 @@ namespace Vortices
         /// <param name="playerAnsweredReal">true si el jugador dijo "Real", false si dijo "Falso".</param>
         /// <param name="isReal">Respuesta correcta según el contenido.</param>
         /// <param name="timeToAnswer">Segundos desde que el jugador se acercó hasta que respondió.</param>
-        public void LogTotemAnswer(string headline, bool playerAnsweredReal, bool isReal, bool usedInvestigar, float timeToAnswer)
+        public void LogTotemAnswer(string headline, bool playerAnsweredReal, bool isReal, bool usedInvestigar, float timeToAnswer, string rol = "AMBOS")
         {
             if (string.IsNullOrEmpty(filePath)) return;
 
@@ -134,9 +135,10 @@ namespace Vortices
                      respuestaCorrecta: correctAnswer,
                      correcto:         isCorrect.ToString(),
                      usoInvestigar:    usedInvestigar.ToString(),
+                     rol:              rol,
                      tiempoRespuesta:  $"{timeToAnswer:F1}");
 
-            Debug.Log($"[MazeMetrics] '{headline}' — {playerAnswer} ({(isCorrect ? "Correcto" : "Incorrecto")}) Investigó:{usedInvestigar} en {timeToAnswer:F1}s");
+            Debug.Log($"[MazeMetrics] '{headline}' — {playerAnswer} ({(isCorrect ? "Correcto" : "Incorrecto")}) Investigó:{usedInvestigar} Rol:{rol} en {timeToAnswer:F1}s");
         }
 
         /// <summary>
@@ -162,8 +164,8 @@ namespace Vortices
         private void WriteRow(string tipo, Vector2Int celda,
                               string titular = "", string respuestaJugador = "",
                               string respuestaCorrecta = "", string correcto = "",
-                              string usoInvestigar = "", string tiempoRespuesta = "",
-                              string tiempoTotal = "")
+                              string usoInvestigar = "", string rol = "",
+                              string tiempoRespuesta = "", string tiempoTotal = "")
         {
             if (string.IsNullOrEmpty(filePath)) return;
 
@@ -172,7 +174,7 @@ namespace Vortices
 
             string row = $"{now:HH:mm:ss};{now:yyyy-MM-dd};{t:F1};{Sanitize(sessionName)};{userId};{tipo};" +
                          $"{celda.x};{celda.y};{Sanitize(titular)};{respuestaJugador};{respuestaCorrecta};" +
-                         $"{correcto};{usoInvestigar};{tiempoRespuesta};{tiempoTotal}";
+                         $"{correcto};{usoInvestigar};{rol};{tiempoRespuesta};{tiempoTotal}";
 
             try
             {

@@ -101,7 +101,7 @@ namespace Vortices
         private int movementMode = 0;  // 0=Joystick, 1=Teleportación
         private int gridSize = 8;
 
-        private static readonly string[] RotationModeNames = { "Joystick", "Head" };
+        private static readonly string[] RotationModeNames = { "Joystick", "Head", "Snap" };
         private static readonly string[] MovementModeNames = { "Joystick", "Teleport", "Walk" };
         private int maxTotems = -1;   // -1 = sin límite
 

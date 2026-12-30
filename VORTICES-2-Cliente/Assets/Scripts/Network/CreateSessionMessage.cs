@@ -21,6 +21,7 @@ public struct CreateSessionMessage : NetworkMessage
     public int    gridWidth;
     public int    gridHeight;
     public int    maxTotems;
+    public int    totensRequeridos;
 }
 
 

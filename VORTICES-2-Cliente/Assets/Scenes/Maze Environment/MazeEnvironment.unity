@@ -467,7 +467,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 6803edce0201f574f923fd9d10e5b30a, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  m_InteractionManager: {fileID: 0}
+  m_InteractionManager: {fileID: 691992888}
   m_InteractionLayerMask:
     serializedVersion: 2
     m_Bits: 4294967295
@@ -930,6 +930,8 @@ MonoBehaviour:
   totemWallOffset: 0.1
   maxTotems: -1
   debugSkin: 
+  totensRequeridos: 1
+  gateLockedColor: {r: 0.8490566, g: 0.23338848, b: 0.1481844, a: 1}
   pathColor: {r: 0, g: 1, b: 0.11850643, a: 1}
   goalColor: {r: 0, g: 1, b: 0.12585473, a: 1}
 --- !u!4 &349188643
@@ -2391,7 +2393,7 @@ MonoBehaviour:
   m_EnableTurnAround: 1
   m_DelayTime: 0
   m_LeftHandSnapTurnAction:
-    m_UseReference: 0
+    m_UseReference: 1
     m_Action:
       m_Name: Left Hand Snap Turn
       m_Type: 0
@@ -3790,7 +3792,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 6803edce0201f574f923fd9d10e5b30a, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  m_InteractionManager: {fileID: 0}
+  m_InteractionManager: {fileID: 691992888}
   m_InteractionLayerMask:
     serializedVersion: 2
     m_Bits: 4294967295

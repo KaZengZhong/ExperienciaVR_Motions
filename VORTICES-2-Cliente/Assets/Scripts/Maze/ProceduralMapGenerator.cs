@@ -2,6 +2,8 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
+using TMPro;
+using UnityEngine.XR.Interaction.Toolkit;
 
 namespace Vortices
 {
@@ -31,9 +33,19 @@ namespace Vortices
         [Tooltip("Máximo de tótems a colocar (0 = sin límite)")]
         public int maxTotems = -1;
 
+        // Límites de dimensiones de la grilla (evitan crashes con valores extremos del config.json)
+        private const int MAZE_MIN_SIZE = 2;
+        private const int MAZE_MAX_SIZE = 30;
+
         [Header("Debug")]
         [Tooltip("Sobreescribe el skin del parameters.json solo en el editor")]
         public string debugSkin = "";
+
+        [Header("Puerta de salida")]
+        [Tooltip("Tótems correctos requeridos para abrir la salida. 0 = siempre abierta.")]
+        public int totensRequeridos = 1;
+        [Tooltip("Color de la puerta bloqueada")]
+        public Color gateLockedColor = new Color(0.85f, 0.35f, 0.1f);
 
         [Header("Ruta")]
         [Tooltip("Color de los marcadores de ruta")]
@@ -42,7 +54,6 @@ namespace Vortices
         public Color goalColor = new Color(1f, 0.3f, 0.3f, 1f);
 
         // Grid de celdas — true = hay pared
-        private bool[,] visited;
         private bool[,] wallsHorizontal;
         private bool[,] wallsVertical;
 
@@ -53,6 +64,9 @@ namespace Vortices
         // Paredes instanciadas
         private Dictionary<string, GameObject> wallObjects = new Dictionary<string, GameObject>();
 
+        // Layout puro (paredes + puntos de decisión + dimensiones) — lo usan BFS y pistas
+        private MazeAlgorithm.MazeLayout _layout;
+
         // Ruta completa inicio→meta, calculada una sola vez al generar
         // Se usa como referencia para saber cuántos pasos mostrar por tótem
         private List<Vector2Int> fullPath;
@@ -60,6 +74,12 @@ namespace Vortices
 
         // Marcadores de ruta activos
         private List<GameObject> pathMarkers = new List<GameObject>();
+
+        // Puerta de bloqueo
+        private GameObject  puertaBloqueo;
+        private GameObject  puertaTextoObj;
+        private TextMeshPro puertaTexto;
+        private int         totemsSuperados = 0;
 
         // Detección de meta
         private Transform  xrOriginTransform;
@@ -132,6 +152,7 @@ namespace Vortices
                 mazeCompleted = true;
                 MazeMetricsLogger.Instance?.LogMazeCompleted();
                 ShowCompletionMessage();
+                DisablePlayerMovement();
             }
         }
 
@@ -150,7 +171,11 @@ namespace Vortices
                 MazeParameters p = JsonUtility.FromJson<MazeParameters>(json);
                 if (p.gridWidth > 0)   gridWidth   = p.gridWidth;
                 if (p.gridHeight > 0)  gridHeight  = p.gridHeight;
-                if (p.maxTotems >= -1) maxTotems   = p.maxTotems;
+                if (p.maxTotems >= -1)        maxTotems        = p.maxTotems;
+                if (p.totensRequeridos >= 0)  totensRequeridos = p.totensRequeridos;
+                // Clamp para evitar crashes con valores fuera de rango
+                gridWidth  = Mathf.Clamp(gridWidth,  MAZE_MIN_SIZE, MAZE_MAX_SIZE);
+                gridHeight = Mathf.Clamp(gridHeight, MAZE_MIN_SIZE, MAZE_MAX_SIZE);
                 if (!string.IsNullOrEmpty(p.skinName)) currentSkin = p.skinName;
                 if (p.noCeiling) skinNoCeiling = true;
                 Debug.Log($"[Maze] Parámetros cargados: {gridWidth}x{gridHeight}, maxTotems={maxTotems}, skin={currentSkin}, noCeiling={skinNoCeiling}");
@@ -166,11 +191,12 @@ namespace Vortices
         [System.Serializable]
         private class MazeParameters
         {
-            public int    gridWidth  = 0;
-            public int    gridHeight = 0;
-            public int    maxTotems  = 0;
-            public string skinName   = "";
-            public bool   noCeiling  = false;
+            public int    gridWidth       = 0;
+            public int    gridHeight      = 0;
+            public int    maxTotems       = 0;
+            public string skinName        = "";
+            public bool   noCeiling       = false;
+            public int    totensRequeridos = -1; // -1 = no sobreescribir el valor del Inspector
         }
 
         // Lee session.json y usa el sessionName como semilla determinista.
@@ -183,14 +209,10 @@ namespace Vortices
             try
             {
                 MazeSeedData data = JsonUtility.FromJson<MazeSeedData>(File.ReadAllText(path));
-                if (!string.IsNullOrEmpty(data.sessionName))
-                {
-                    int seed = DeterministicHash(data.sessionName);
-                    Random.InitState(seed);
-                    Debug.Log($"[Maze] Semilla de sesión '{data.sessionName}': {seed}");
-                }
                 playerUserId = Mathf.Abs(data.userId);
                 sessionName  = data.sessionName;
+                if (!string.IsNullOrEmpty(sessionName))
+                    Debug.Log($"[Maze] Sesión '{sessionName}' (hash={MazeAlgorithm.DeterministicHash(sessionName)})");
             }
             catch (System.Exception e)
             {
@@ -274,34 +296,26 @@ namespace Vortices
 
         public void GenerateMap()
         {
-            visited         = new bool[gridWidth, gridHeight];
-            wallsHorizontal = new bool[gridWidth, gridHeight + 1];
-            wallsVertical   = new bool[gridWidth + 1, gridHeight];
             wallObjects.Clear();
             ClearPathMarkers();
-
-            for (int x = 0; x <= gridWidth; x++)
-                for (int y = 0; y < gridHeight; y++)
-                    wallsVertical[x, y] = true;
-
-            for (int x = 0; x < gridWidth; x++)
-                for (int y = 0; y <= gridHeight; y++)
-                    wallsHorizontal[x, y] = true;
 
             startCell = Vector2Int.zero;
             goalCell  = new Vector2Int(gridWidth - 1, gridHeight - 1);
 
             InitMazeSeed();
-            RecursiveBacktrack(startCell.x, startCell.y);
+
+            _layout         = new MazeAlgorithm().ComputeLayout(sessionName, gridWidth, gridHeight);
+            wallsHorizontal = _layout.wallsHorizontal;
+            wallsVertical   = _layout.wallsVertical;
 
             // Calcular la ruta completa una sola vez — sirve de referencia para el largo parcial
             // totalTotemCount se establece dentro de SpawnTotems según cuántos se logran colocar
-            fullPath        = FindPath(startCell, goalCell);
+            fullPath        = MazeAlgorithm.FindPath(_layout, startCell, goalCell);
             totalTotemCount = 1; // valor provisional, se actualiza en SpawnTotems
 
             ApplySkin();
             SpawnMaze();
-            SpawnTotems();
+            SpawnTotems(_layout.decisionPoints);
             SpawnGoalMarker();
 
             int stepsPerTotem = (fullPath != null && totalTotemCount > 0)
@@ -351,36 +365,6 @@ namespace Vortices
             skinFloorMaterial   = (match?.floorMaterial   != null ? match.floorMaterial   : floorMaterial);
             skinCeilingMaterial = (match?.ceilingMaterial != null ? match.ceilingMaterial : ceilingMaterial);
             skinNoCeiling       = skinNoCeiling || (match?.noCeiling ?? false);
-        }
-
-        // ─── Generación del laberinto ─────────────────────────────────────────────
-
-        private void RecursiveBacktrack(int x, int y)
-        {
-            visited[x, y] = true;
-
-            List<Vector2Int> directions = new List<Vector2Int>
-            {
-                Vector2Int.up, Vector2Int.down,
-                Vector2Int.left, Vector2Int.right
-            };
-            Shuffle(directions);
-
-            foreach (Vector2Int dir in directions)
-            {
-                int nx = x + dir.x;
-                int ny = y + dir.y;
-
-                if (nx >= 0 && nx < gridWidth && ny >= 0 && ny < gridHeight && !visited[nx, ny])
-                {
-                    if (dir == Vector2Int.right) wallsVertical[x + 1, y]   = false;
-                    if (dir == Vector2Int.left)  wallsVertical[x, y]       = false;
-                    if (dir == Vector2Int.up)    wallsHorizontal[x, y + 1] = false;
-                    if (dir == Vector2Int.down)  wallsHorizontal[x, y]     = false;
-
-                    RecursiveBacktrack(nx, ny);
-                }
-            }
         }
 
         private void SpawnMaze()
@@ -442,7 +426,7 @@ namespace Vortices
             }
         }
 
-        private void SpawnTotems()
+        private void SpawnTotems(List<Vector2Int> decisionPoints)
         {
             if (totemPrefab == null)
             {
@@ -450,14 +434,7 @@ namespace Vortices
                 return;
             }
 
-            // Buscar puntos de decisión: cualquier celda del laberinto con 3+ vecinos accesibles
-            // No es necesario que estén en la ruta óptima
-            List<Vector2Int> decisionPoints = FindAllDecisionPoints();
-
-            // Excluir inicio y meta
-            decisionPoints.RemoveAll(c => c == startCell || c == goalCell);
-            Shuffle(decisionPoints);
-
+            // decisionPoints viene pre-barajado de MazeAlgorithm.ComputeLayout
             if (maxTotems == 0) { totalTotemCount = 0; return; }
 
             int placed = 0;
@@ -513,11 +490,12 @@ namespace Vortices
                 if (totem != null)
                 {
                     totem.SetMapGenerator(this);
+                    totem.SetTotemIndex(placed); // índice determinista para asignar rol colaborativo
 
                     // Asignar contenido desde ContentLoader (cicla si hay más tótems que ítems)
                     var items = ContentLoader.Instance?.Items;
                     if (items != null && items.Count > 0)
-                        totem.SetContent(items[placed % items.Count]);
+                        totem.SetContent(items[MazeAlgorithm.ContentIndex(placed, items.Count)]);
                 }
 
                 placed++;
@@ -528,26 +506,6 @@ namespace Vortices
             totalTotemCount = Mathf.Max(1, placed);
 
             Debug.Log($"[Maze] {placed} tótems colocados en puntos de decisión.");
-        }
-
-        // ─── Detección de puntos de decisión ─────────────────────────────────────
-
-        private List<Vector2Int> FindAllDecisionPoints()
-        {
-            var points = new List<Vector2Int>();
-            for (int x = 0; x < gridWidth; x++)
-            {
-                for (int y = 0; y < gridHeight; y++)
-                {
-                    var cell = new Vector2Int(x, y);
-                    int count = GetPassableNeighbors(cell).Count;
-                    if (count >= 3)
-                    {
-                        points.Add(cell);
-                    }
-                }
-            }
-            return points;
         }
 
         // ─── Montaje en pared ─────────────────────────────────────────────────────
@@ -623,7 +581,7 @@ namespace Vortices
             }
 
             // Ruta desde donde está el jugador ahora
-            List<Vector2Int> pathFromPlayer = FindPath(playerCell, goalCell);
+            List<Vector2Int> pathFromPlayer = MazeAlgorithm.FindPath(_layout, playerCell, goalCell);
             if (pathFromPlayer == null || pathFromPlayer.Count == 0)
             {
                 Debug.LogWarning("[Maze] No se encontró ruta desde la posición del jugador.");
@@ -656,6 +614,61 @@ namespace Vortices
         }
 
         /// <summary>
+        /// Llamado por InformationTotem cuando el grupo responde correctamente.
+        /// Cuando se alcanzan totensRequeridos aciertos, destruye la puerta de bloqueo.
+        /// </summary>
+        public void NotificarRespuestaCorrecta()
+        {
+            if (totensRequeridos == 0 || puertaBloqueo == null) return;
+
+            totemsSuperados++;
+            Debug.Log($"[Maze] Tótems correctos: {totemsSuperados}/{totensRequeridos}");
+
+            if (totemsSuperados >= totensRequeridos)
+            {
+                Destroy(puertaBloqueo);
+                Destroy(puertaTextoObj);
+                puertaBloqueo  = null;
+                puertaTextoObj = null;
+                puertaTexto    = null;
+                Debug.Log("[Maze] ¡Puerta de salida abierta!");
+            }
+            else
+            {
+                ActualizarTextoPuerta();
+            }
+        }
+
+        public void OnPlayerReachedGoal()
+        {
+            MazeMetricsLogger.Instance?.LogMazeCompleted();
+            ShowCompletionMessage();
+            DisablePlayerMovement();
+            Debug.Log("[Maze] Jugador llegó a la meta.");
+        }
+
+        private void DisablePlayerMovement()
+        {
+            foreach (var m in FindObjectsOfType<ActionBasedContinuousMoveProvider>())
+                m.enabled = false;
+            foreach (var t in FindObjectsOfType<ActionBasedContinuousTurnProvider>())
+                t.enabled = false;
+            foreach (var s in FindObjectsOfType<ActionBasedSnapTurnProvider>())
+                s.enabled = false;
+            foreach (var e in FindObjectsOfType<EditorMovement>())
+                e.enabled = false;
+        }
+
+        private void ActualizarTextoPuerta()
+        {
+            if (puertaTexto == null) return;
+            int faltan = totensRequeridos - totemsSuperados;
+            puertaTexto.text = faltan == 1
+                ? "Falta completar\n<b>1 tótem</b>\npara salir"
+                : $"Faltan completar\n<b>{faltan} tótems</b>\npara salir";
+        }
+
+        /// <summary>
         /// Elimina todos los marcadores de ruta activos.
         /// </summary>
         public void ClearPathMarkers()
@@ -663,59 +676,6 @@ namespace Vortices
             foreach (GameObject marker in pathMarkers)
                 if (marker != null) Destroy(marker);
             pathMarkers.Clear();
-        }
-
-        // ─── Pathfinding (BFS) ────────────────────────────────────────────────────
-
-        private List<Vector2Int> FindPath(Vector2Int start, Vector2Int end)
-        {
-            var queue    = new Queue<Vector2Int>();
-            var cameFrom = new Dictionary<Vector2Int, Vector2Int>();
-
-            queue.Enqueue(start);
-            cameFrom[start] = start;
-
-            while (queue.Count > 0)
-            {
-                Vector2Int current = queue.Dequeue();
-                if (current == end) break;
-
-                foreach (Vector2Int neighbor in GetPassableNeighbors(current))
-                {
-                    if (!cameFrom.ContainsKey(neighbor))
-                    {
-                        cameFrom[neighbor] = current;
-                        queue.Enqueue(neighbor);
-                    }
-                }
-            }
-
-            if (!cameFrom.ContainsKey(end))
-                return null;
-
-            var path = new List<Vector2Int>();
-            Vector2Int node = end;
-            while (node != start)
-            {
-                path.Add(node);
-                node = cameFrom[node];
-            }
-            path.Add(start);
-            path.Reverse();
-            return path;
-        }
-
-        private List<Vector2Int> GetPassableNeighbors(Vector2Int cell)
-        {
-            var neighbors = new List<Vector2Int>();
-            int x = cell.x, y = cell.y;
-
-            if (x + 1 < gridWidth  && !wallsVertical[x + 1, y])   neighbors.Add(new Vector2Int(x + 1, y));
-            if (x > 0              && !wallsVertical[x, y])         neighbors.Add(new Vector2Int(x - 1, y));
-            if (y + 1 < gridHeight && !wallsHorizontal[x, y + 1])  neighbors.Add(new Vector2Int(x, y + 1));
-            if (y > 0              && !wallsHorizontal[x, y])       neighbors.Add(new Vector2Int(x, y - 1));
-
-            return neighbors;
         }
 
         // ─── Creación de marcadores ───────────────────────────────────────────────
@@ -859,6 +819,16 @@ namespace Vortices
             float lintH = 0.3f;
             float depth = wallThickness * 2.5f;
 
+            // Trigger de meta — detecta cuando el jugador cruza la salida
+            GameObject goalTriggerObj = new GameObject("GoalTrigger");
+            goalTriggerObj.transform.parent   = transform;
+            goalTriggerObj.transform.position = new Vector3(gapCenterX, wallHeight / 2f, northZ + 0.3f);
+            BoxCollider goalCol = goalTriggerObj.AddComponent<BoxCollider>();
+            goalCol.size      = new Vector3(gapWidth, wallHeight, 0.1f);
+            goalCol.isTrigger = true;
+            MazeGoalTrigger goalTrigger = goalTriggerObj.AddComponent<MazeGoalTrigger>();
+            goalTrigger.Init(this);
+
             // Pared invisible 0.6m más allá — el jugador cruza la puerta pero no cae al vacío
             GameObject stopWall = new GameObject("DoorStopWall");
             stopWall.transform.parent = transform;
@@ -881,29 +851,42 @@ namespace Vortices
                 new Vector3(gapCenterX, wallHeight - lintH / 2f, northZ),
                 new Vector3(gapWidth + jambW, lintH, depth), frameMat, false);
 
+            // Puerta de bloqueo — se destruye cuando se alcanzan totensRequeridos
+            if (totensRequeridos != 0)
+            {
+                Material gateMat = new Material(Shader.Find("Standard"));
+                gateMat.color = gateLockedColor;
+                puertaBloqueo = SpawnCube(gameObject, "GateDoor",
+                    new Vector3(gapCenterX, wallHeight / 2f, northZ),
+                    new Vector3(gapWidth - jambW * 2f, wallHeight - lintH, wallThickness * 1.5f),
+                    gateMat, true);
+
+                // TextMeshPro 3D — colocado en world space frente a la puerta (lado jugador)
+                GameObject textoObj = new GameObject("GateText");
+                textoObj.transform.SetParent(transform, false); // hijo del laberinto, no de la puerta
+                // La puerta está en northZ; el jugador viene desde el sur → texto a 0.15 unidades al sur
+                textoObj.transform.position   = new Vector3(gapCenterX, wallHeight / 2f, northZ - 0.15f);
+                textoObj.transform.rotation   = Quaternion.Euler(0f, 180f, 0f);
+                textoObj.transform.localScale = new Vector3(-1f, 1f, 1f); // corrige el mirroring del giro 180°
+
+                TextMeshPro tmp3d = textoObj.AddComponent<TextMeshPro>();
+                tmp3d.alignment   = TextAlignmentOptions.Center;
+                tmp3d.fontSize    = 1.5f;
+                tmp3d.color       = Color.white;
+                float panelW = gapWidth  - jambW * 2f;
+                float panelH = wallHeight - lintH;
+                tmp3d.rectTransform.sizeDelta = new Vector2(panelW, panelH);
+
+                puertaTextoObj = textoObj;
+                puertaTexto    = tmp3d;
+                ActualizarTextoPuerta();
+            }
+
         }
 
         // ─── Utilidades ───────────────────────────────────────────────────────────
 
-        public static int DeterministicHash(string s)
-        {
-            unchecked
-            {
-                int hash = 17;
-                foreach (char c in s)
-                    hash = hash * 31 + c;
-                return Mathf.Abs(hash);
-            }
-        }
-
-        private void Shuffle(List<Vector2Int> list)
-        {
-            for (int i = list.Count - 1; i > 0; i--)
-            {
-                int j = Random.Range(0, i + 1);
-                (list[i], list[j]) = (list[j], list[i]);
-            }
-        }
+        public static int DeterministicHash(string s) => MazeAlgorithm.DeterministicHash(s);
 
         private GameObject SpawnCube(GameObject parent, string name, Vector3 worldPos, Vector3 scale, Material mat, bool hasCollider = true)
         {

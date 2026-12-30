@@ -99,7 +99,8 @@ namespace Vortices
                 noCeiling       = mp.noCeiling,
                 gridWidth       = mp.gridWidth,
                 gridHeight      = mp.gridHeight,
-                maxTotems       = mp.maxTotems
+                maxTotems       = mp.maxTotems,
+                totensRequeridos = mp.totensRequeridos
             });
         }
 
@@ -177,7 +178,8 @@ namespace Vortices
                 cfg.noCeiling = sd.noCeiling;
                 cfg.gridWidth  = sd.gridWidth;
                 cfg.gridHeight = sd.gridHeight;
-                cfg.maxTotems  = sd.maxTotems;
+                cfg.maxTotems        = sd.maxTotems;
+                cfg.totensRequeridos = sd.totensRequeridos;
 
                 File.WriteAllText(path, JsonUtility.ToJson(cfg));
                 Debug.Log($"[MazeOnlineConnector] config.json actualizado desde servidor: skin={sd.skinName}, grid={sd.gridWidth}x{sd.gridHeight}");
@@ -261,9 +263,10 @@ namespace Vortices
             public bool   noCeiling    = false;
             public int    gridWidth    = 0;
             public int    gridHeight   = 0;
-            public int    maxTotems    = 0;
-            public int    rotationMode = 0;
-            public int    movementMode = 0;
+            public int    maxTotems        = 0;
+            public int    totensRequeridos = -1;
+            public int    rotationMode     = 0;
+            public int    movementMode     = 0;
         }
 
         [Serializable]
@@ -278,9 +281,10 @@ namespace Vortices
             public bool   noCeiling       = false;
             public int    gridWidth       = 0;
             public int    gridHeight      = 0;
-            public int    maxTotems       = 0;
-            public int    rotationMode    = 0;
-            public int    movementMode    = 0;
+            public int    maxTotems        = 0;
+            public int    totensRequeridos = -1;
+            public int    rotationMode     = 0;
+            public int    movementMode     = 0;
         }
     }
 }

@@ -23,6 +23,7 @@ namespace Vortices
         public Button realButton;
         public Button fakeButton;
         public Button investigarButton;
+        public TextMeshProUGUI buscadorLabel;  // visible solo cuando rolActual == "BUSCADOR"
 
         [Header("Reproductor")]
         public Button playPauseButton;         // Botón play/pause compartido para video y audio
@@ -42,6 +43,34 @@ namespace Vortices
         private ProceduralMapGenerator mapGenerator;
         private TotemBrowser           totemBrowser;
         private TotemContentItem       currentContent;
+
+        // ─── Rol colaborativo ─────────────────────────────────────────────────────
+        private int    totemIndex  = 0;   // asignado por ProceduralMapGenerator al instanciar
+        private int    localUserId = 0;   // leído de config.json en Start
+        private string rolActual   = "AMBOS"; // "DESAFIADO", "BUSCADOR" o "AMBOS"
+
+        [System.Serializable] private class UserIdData { public int userId = 0; }
+
+        /// <summary>Recibe el índice de orden de colocación (determinista por semilla).</summary>
+        public void SetTotemIndex(int index) => totemIndex = index;
+
+        private int ReadLocalUserId()
+        {
+            string path = PlatformPaths.ConfigJson;
+            if (!System.IO.File.Exists(path)) return 0;
+            try
+            {
+                var data = JsonUtility.FromJson<UserIdData>(System.IO.File.ReadAllText(path));
+                return data != null ? data.userId : 0;
+            }
+            catch { return 0; }
+        }
+
+        private string ComputeRol()
+        {
+            if (!NetworkClient.isConnected) return "AMBOS";
+            return (totemIndex + localUserId) % 2 == 0 ? "DESAFIADO" : "BUSCADOR";
+        }
 
         // Video
         private VideoPlayer   videoPlayer;
@@ -86,6 +115,9 @@ namespace Vortices
             if (totemBrowser == null)
                 totemBrowser = gameObject.AddComponent<TotemBrowser>();
 
+            Canvas canvas = GetComponentInChildren<Canvas>();
+            if (canvas != null) canvas.worldCamera = Camera.main;
+
             // VideoPlayer — solo se inicializa si hay un videoDisplay asignado
             if (videoDisplay != null)
             {
@@ -99,6 +131,8 @@ namespace Vortices
                 if (audioSource != null)
                     videoPlayer.SetTargetAudioSource(0, audioSource);
             }
+
+            localUserId = ReadLocalUserId();
 
             GameObject xrOriginObj = GameObject.Find("XR Origin");
             if (xrOriginObj != null)
@@ -151,36 +185,58 @@ namespace Vortices
             if (panel == null) return;
             panel.SetActive(true);
 
+            rolActual = ComputeRol();
+            bool esBuscador  = rolActual == "BUSCADOR";
+            bool esDesafiado = rolActual == "DESAFIADO";
+
+            // Noticia — visible para todos
             if (questionText != null)
+            {
+                questionText.gameObject.SetActive(true);
                 questionText.text = question;
+            }
 
             if (displayImage != null)
             {
                 displayImage.gameObject.SetActive(informationImage != null);
-                if (informationImage != null)
-                    displayImage.sprite = informationImage;
+                if (informationImage != null) displayImage.sprite = informationImage;
             }
 
+            // Botones de respuesta — solo DESAFIADO y AMBOS
+            if (realButton != null)  realButton.gameObject.SetActive(!esBuscador);
+            if (fakeButton != null)  fakeButton.gameObject.SetActive(!esBuscador);
+
+            // Botón Investigar — BUSCADOR y AMBOS (y solo si tiene URL)
+            bool hayUrl = currentContent != null && !string.IsNullOrEmpty(currentContent.searchUrl);
             if (investigarButton != null)
-                investigarButton.gameObject.SetActive(currentContent != null && !string.IsNullOrEmpty(currentContent.searchUrl));
+                investigarButton.gameObject.SetActive(!esDesafiado && hayUrl);
+
+            // Etiqueta para BUSCADOR
+            if (buscadorLabel != null)
+                buscadorLabel.gameObject.SetActive(esBuscador);
 
             if (currentContent == null) return;
 
-            // Mostrar botón play/pause solo si hay video o audio
+            // Media (video/audio) — DESAFIADO y AMBOS
             bool hasMedia = !string.IsNullOrEmpty(currentContent.videoUrl) ||
                             !string.IsNullOrEmpty(currentContent.audioUrl);
             if (playPauseButton != null)
-                playPauseButton.gameObject.SetActive(hasMedia);
+                playPauseButton.gameObject.SetActive(!esBuscador && hasMedia);
 
-            // Video
-            if (!string.IsNullOrEmpty(currentContent.videoUrl))
-                videoCoroutine = StartCoroutine(PlayVideo(currentContent.videoUrl));
-            else if (videoDisplay != null)
-                videoDisplay.gameObject.SetActive(false);
+            if (!esBuscador)
+            {
+                if (!string.IsNullOrEmpty(currentContent.videoUrl))
+                    videoCoroutine = StartCoroutine(PlayVideo(currentContent.videoUrl));
+                else if (videoDisplay != null)
+                    videoDisplay.gameObject.SetActive(false);
 
-            // Audio
-            if (!string.IsNullOrEmpty(currentContent.audioUrl))
-                audioCoroutine = StartCoroutine(LoadAndPlayAudio(currentContent.audioUrl));
+                if (!string.IsNullOrEmpty(currentContent.audioUrl))
+                    audioCoroutine = StartCoroutine(LoadAndPlayAudio(currentContent.audioUrl));
+            }
+            else
+            {
+                if (videoDisplay != null) videoDisplay.gameObject.SetActive(false);
+            }
         }
 
         private void HidePanel()
@@ -319,6 +375,7 @@ namespace Vortices
 
         public void OnInvestigarSelected()
         {
+            if (rolActual == "DESAFIADO") return;
             usedInvestigar = true;
             if (totemBrowser == null) return;
             string url = (currentContent != null && !string.IsNullOrEmpty(currentContent.searchUrl))
@@ -331,11 +388,11 @@ namespace Vortices
 
         public void OnRealSelected()
         {
-            if (answered) return;
+            if (answered || rolActual == "BUSCADOR") return;
             answered = true;
             HidePanel();
 
-            MazeMetricsLogger.Instance?.LogTotemAnswer(question, true, isReal, usedInvestigar, Time.time - approachTime);
+            MazeMetricsLogger.Instance?.LogTotemAnswer(question, true, isReal, usedInvestigar, Time.time - approachTime, rolActual);
 
             if (isReal) { Debug.Log("[Totem] Correcto — REAL.");    HandleCorrectAnswer(); }
             else        { Debug.Log("[Totem] Incorrecto — FALSA."); HandleIncorrectAnswer(); }
@@ -345,11 +402,11 @@ namespace Vortices
 
         public void OnFakeSelected()
         {
-            if (answered) return;
+            if (answered || rolActual == "BUSCADOR") return;
             answered = true;
             HidePanel();
 
-            MazeMetricsLogger.Instance?.LogTotemAnswer(question, false, isReal, usedInvestigar, Time.time - approachTime);
+            MazeMetricsLogger.Instance?.LogTotemAnswer(question, false, isReal, usedInvestigar, Time.time - approachTime, rolActual);
 
             if (!isReal) { Debug.Log("[Totem] Correcto — FALSA."); HandleCorrectAnswer(); }
             else         { Debug.Log("[Totem] Incorrecto — REAL."); HandleIncorrectAnswer(); }
@@ -392,6 +449,7 @@ namespace Vortices
                 if (correctFeedback != null)   correctFeedback.SetActive(true);
                 if (incorrectFeedback != null) incorrectFeedback.SetActive(false);
                 if (mapGenerator != null)      mapGenerator.ShowPartialPathFrom(senderCell);
+                if (mapGenerator != null)      mapGenerator.NotificarRespuestaCorrecta();
             }
             else
             {
@@ -416,6 +474,7 @@ namespace Vortices
             );
 
             mapGenerator.ShowPartialPathFrom(xrOriginCell);
+            mapGenerator.NotificarRespuestaCorrecta();
         }
 
         private void HandleIncorrectAnswer()

@@ -127,7 +127,8 @@ public class ServerSessionManager : NetworkBehaviour
             noCeiling = msg.noCeiling,
             gridWidth = msg.gridWidth,
             gridHeight = msg.gridHeight,
-            maxTotems = msg.maxTotems
+            maxTotems = msg.maxTotems,
+            totensRequeridos = msg.totensRequeridos
         };
         activeSessions[msg.sessionName] = sessionData;
 
